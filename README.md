@@ -17,36 +17,6 @@ Official implementation of **R³LIO**, a robust and accurate mobile mapping syst
 
 ## Quick Start
 
-### Offline bag export for EasyColor
-
-From the workspace root, run the following command with a new scene name.
-Omit the name to use the bag filename without its extension.
-
-```bash
-./bag_to_easycolor.py /path/to/your.bag SceneName
-```
-
-The exporter reads ROS 1 topics `/ZG/lidar`, `/ZG/IMU_data` and `/ZG/Motor`
-directly. It needs no ROS master, playback or RViz. It uses the real device
-settings in `src/Rot_SLAM/config/params.yaml` and `equipment_param.txt`.
-The offline converter uses IKFoM with VoxelMap by default (`matchMethod: 1`).
-It does not start loop detection or apply pose-graph corrections.
-
-Look under `src/Rot_SLAM/output/SceneName/` for the following files.
-
-- `all_pcd_body/<scan_end_timestamp>.pcd` preserves the device-frame
-  coordinates used by the original R3LIO exporter. Each motion-compensated
-  point is transformed by `T_GI * T_IL`, including the GNSS lever arm.
-- `lidar_poses.txt` contains each frontend LiDAR pose `T_WL = T_WI * T_IL`
-  in TUM order `timestamp tx ty tz qx qy qz qw`. This is the historical
-  EasyColor convention. The point coordinates and pose use different origins.
-- `r3lio.log` records processing and frame counts.
-
-The converter skips initialization and the map seed scan, then writes a PCD
-for each frontend pose. It checks sorted timestamps (six decimals for file
-names and five for poses), quaternion norms, point counts and finite values.
-It refuses existing scene directories. Image extraction is separate.
-
 ### Real-world launch
 
 On this Noetic workstation, `./build_bag.sh` builds both `r3lio_bag` and
