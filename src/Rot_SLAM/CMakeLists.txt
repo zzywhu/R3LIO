@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.0.0)
 project(rigelslam_rot)
+option(R3LIO_DEVICE_ONLY "Build real-device ROS and bag frontends without Reloc and simulation" OFF)
 
 # SET(CMAKE_BUILD_TYPE "Release")
 if(NOT CMAKE_BUILD_TYPE)
@@ -21,10 +22,14 @@ ADD_COMPILE_OPTIONS(-std=c++17)
 if(UNIX)
     message("current platform: Linux ")
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fexceptions")
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -pthread -fexceptions -g -Wall -march=native")
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -pthread -fexceptions -Wall")
+    if(NOT R3LIO_DEVICE_ONLY)
+        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -g -march=native")
+    endif()
     set(PCAP_LIBRARIES pcap)
 
     find_package(catkin REQUIRED COMPONENTS
+            message_generation
             rosbag
             roscpp
             std_msgs
@@ -105,7 +110,14 @@ else()
     message(FATAL_ERROR "current platform: unkonw ")
 endif()
 
-add_definitions(-DROOT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/")
+if(R3LIO_DEVICE_ONLY)
+    # Both device frontends enter a fresh working directory before initSystem().
+    add_definitions(-DR3LIO_DEVICE_ONLY -DROOT_DIR="./")
+    include_directories("${R3LIO_DEPS}/include")
+    link_directories("${R3LIO_DEPS}/lib")
+else()
+    add_definitions(-DROOT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/")
+endif()
 add_definitions(-DNOMINMAX)
 
 option(BA_ENABLE "Enable mapping with bundle adjustment" OFF)
@@ -219,19 +231,12 @@ message(STATUS "Found Eigen3 version: ${EIGEN3_VERSION}")
 
 find_package(GTSAM REQUIRED QUIET)
 message(STATUS "Found GTSAM version: ${GTSAM_VERSION}")
-#set(CMAKE_PREFIX_PATH "/home/zzy/SLAM/xfeat_cpp/thirdparty/pytorch/torch")
-message(111: ${cv_bridge_DIR})
-#find_package(Torch REQUIRED)
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${TORCH_CXX_FLAGS}")
-#set(CMAKE_PREFIX_PATH "/home/zg/depends/opencv-4.5.5/install")
 find_package(OpenCV REQUIRED QUIET)
-
-set(CMAKE_PREFIX_PATH "/home/zzy/Downloads/pytorch/torch")
-set(Torch_DIR /home/zzy/Downloads/pytorch/torch)
-find_package(Torch REQUIRED)
-
-
-
+if(NOT R3LIO_DEVICE_ONLY)
+    find_package(Torch REQUIRED)
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${TORCH_CXX_FLAGS}")
+    set(RELOC_LIBS xfeat BEVProcess)
+endif()
 
 add_subdirectory(3rdParty/HesaiLidar_General_SDK)
 
@@ -242,7 +247,7 @@ if(GTSAM_ON)
     set(GTSAM_LIBRARIES gtsam)
 endif()
 
-set(ONNXRUNTIME_DIR  "/home/zzy/Downloads/onnxruntime")
+set(ONNXRUNTIME_DIR "/usr/local" CACHE PATH "ONNX Runtime installation prefix")
 
 include_directories(
         include/DataIO
@@ -273,6 +278,7 @@ include_directories(
         ${OpenCV_INCLUDE_DIRS}
         ${cv_bridge_INCLUDE_DIRS}
         ${ONNXRUNTIME_DIR}/include
+        ${ONNXRUNTIME_DIR}/include/onnxruntime
         ${ONNXRUNTIME_DIR}/include/onnxruntime/core/session
         ${ONNXRUNTIME_DIR}/include/onnxruntime/core/providers/cuda
         3rdParty/HesaiLidar_General_SDK/include
@@ -282,7 +288,7 @@ include_directories(
 )
 
 #file(GLOB_RECURSE CORE_SRC "src/*.cpp" "src/*.cc" "src/*.c")
-link_directories("${ONNXRUNTIME_ROOT}/lib")
+link_directories("${ONNXRUNTIME_DIR}/lib")
 
 
 
@@ -334,10 +340,12 @@ add_library(SensorProcess SHARED ${SensorProcess_SRC})
 target_link_libraries(SensorProcess Mapper Misc ${PCL_LIBRARIES} ${PTHREADS_LIBRARY} ${CERES_LIBRARIES})
 target_compile_definitions(SensorProcess PRIVATE $<$<CXX_COMPILER_ID:MSVC>:__DLL_EXPORTS__>)
 
-file(GLOB_RECURSE BEVProcess_SRC "src/BEVProcess/*.cpp")
-add_library(BEVProcess SHARED ${BEVProcess_SRC})
-target_link_libraries(BEVProcess Mapper Misc ${PCL_LIBRARIES} ${PTHREADS_LIBRARY} ${OpenCV_LIBRARIES})
-target_compile_definitions(BEVProcess PRIVATE $<$<CXX_COMPILER_ID:MSVC>:__DLL_EXPORTS__>)
+if(NOT R3LIO_DEVICE_ONLY)
+    file(GLOB_RECURSE BEVProcess_SRC "src/BEVProcess/*.cpp")
+    add_library(BEVProcess SHARED ${BEVProcess_SRC})
+    target_link_libraries(BEVProcess Mapper Misc ${PCL_LIBRARIES} ${PTHREADS_LIBRARY} ${OpenCV_LIBRARIES})
+    target_compile_definitions(BEVProcess PRIVATE $<$<CXX_COMPILER_ID:MSVC>:__DLL_EXPORTS__>)
+endif()
 
 file(GLOB_RECURSE Viewer_SRC "src/Viewer/*.cpp")
 add_library(Viewer SHARED ${Viewer_SRC})
@@ -349,14 +357,16 @@ add_library(LoopCloser SHARED ${LoopCloser_SRC})
 target_link_libraries(LoopCloser Misc Mapper Registrator Feature Optimizer DataIO ${PCL_LIBRARIES} ${PTHREADS_LIBRARY})
 target_compile_definitions(LoopCloser PRIVATE $<$<CXX_COMPILER_ID:MSVC>:__DLL_EXPORTS__>)
 
-file(GLOB_RECURSE xfeat_SRC "src/xfeat/*.cpp")
-add_library(xfeat SHARED ${xfeat_SRC})
-target_link_libraries(xfeat ${OpenCV_LIBS} ${TORCH_LIBRARIES} ${PCL_LIBRARIES} ${PTHREADS_LIBRARY})
-target_compile_definitions(xfeat PRIVATE $<$<CXX_COMPILER_ID:MSVC>:__DLL_EXPORTS__>)
+if(NOT R3LIO_DEVICE_ONLY)
+    file(GLOB_RECURSE xfeat_SRC "src/xfeat/*.cpp")
+    add_library(xfeat SHARED ${xfeat_SRC})
+    target_link_libraries(xfeat ${OpenCV_LIBS} ${TORCH_LIBRARIES} ${PCL_LIBRARIES} ${PTHREADS_LIBRARY})
+    target_compile_definitions(xfeat PRIVATE $<$<CXX_COMPILER_ID:MSVC>:__DLL_EXPORTS__>)
+endif()
 
 file(GLOB_RECURSE mlsd_SRC "src/MLSD/*.cpp")
 add_library(mlsd SHARED ${mlsd_SRC})
-target_link_libraries(mlsd ${OpenCV_LIBS} onnxruntime re2 ${PCL_LIBRARIES})
+target_link_libraries(mlsd ${OpenCV_LIBS} onnxruntime ${PCL_LIBRARIES})
 target_compile_definitions(mlsd PRIVATE $<$<CXX_COMPILER_ID:MSVC>:__DLL_EXPORTS__>)
 
 file(GLOB_RECURSE imgp_SRC "src/ImageProcess/*.cpp")
@@ -398,7 +408,7 @@ else()
             "src/System/System-utils.cpp")
 endif()
 
-target_link_libraries(SlamCore mlsd  xfeat imgp SensorProcess patchwork DataIO Feature BEVProcess Initializer LoopCloser Mapper Matcher Misc Optimizer Registrator Viewer 
+target_link_libraries(SlamCore mlsd ${RELOC_LIBS} imgp SensorProcess patchwork DataIO Feature Initializer LoopCloser Mapper Matcher Misc Optimizer Registrator Viewer
 ${PCL_LIBRARIES} ${PCAP_LIBRARIES} ${TORCH_LIBRARIES} ${PTHREADS_LIBRARY} ${CERES_LIBRARIES} ${GTSAM_LIBRARIES} ${YAML_CPP_LIBRARIES} ${OpenCV_LIBRARIES}  ${cv_bridge_LIBRARIES} PandarGeneralSDK )
 
 target_compile_definitions(SlamCore PRIVATE $<$<CXX_COMPILER_ID:MSVC>:__DLL_EXPORTS__>)
@@ -435,21 +445,44 @@ if(UNIX)
 #target_link_libraries(ZGSlamTest SlamCore ${PTHREADS_LIBRARY} ${catkin_LIBRARIES})
 
 add_executable(ZGSlamRosTest Examples/ZGSlamRosTest.cpp)
+add_dependencies(ZGSlamRosTest rigelslam_rot_generate_messages_cpp)
 target_link_libraries(ZGSlamRosTest SlamCore Misc ${PTHREADS_LIBRARY} ${catkin_LIBRARIES} ${cv_bridge_LIBRARIES})
 
+if(R3LIO_DEVICE_ONLY)
+    target_compile_definitions(ZGSlamRosTest PRIVATE R3LIO_PACKAGE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    add_executable(r3lio_bag Examples/ZGSlamRosTest.cpp)
+    add_dependencies(r3lio_bag rigelslam_rot_generate_messages_cpp)
+    target_compile_definitions(r3lio_bag PRIVATE R3LIO_OFFLINE_EXPORT)
+    target_link_libraries(r3lio_bag SlamCore Misc ${PTHREADS_LIBRARY} ${catkin_LIBRARIES} ${cv_bridge_LIBRARIES})
+endif()
+
+if(CATKIN_ENABLE_TESTING)
+    add_executable(reflectivity_test tests/reflectivity_test.cpp)
+    add_test(NAME reflectivity_test COMMAND reflectivity_test)
+endif()
+
+option(R3LIO_BUILD_SIM "Also build the Gazebo frontend in a device-only workspace" OFF)
+if(NOT R3LIO_DEVICE_ONLY OR R3LIO_BUILD_SIM)
+    find_package(scout_gazebo REQUIRED)
+    add_executable(Sim Examples/Sim.cpp)
+    add_dependencies(Sim rigelslam_rot_generate_messages_cpp ${scout_gazebo_EXPORTED_TARGETS})
+    target_include_directories(Sim PRIVATE ${scout_gazebo_INCLUDE_DIRS})
+    target_link_libraries(Sim SlamCore Misc ${PTHREADS_LIBRARY} ${catkin_LIBRARIES} ${cv_bridge_LIBRARIES})
+endif()
+
+if(NOT R3LIO_DEVICE_ONLY)
 add_executable(UndistTest Examples/undis.cpp)
 target_link_libraries(UndistTest SlamCore Misc ${PTHREADS_LIBRARY} ${catkin_LIBRARIES} ${cv_bridge_LIBRARIES})
 
 # add_executable(CalibTest Examples/calibtest.cpp)
 # target_link_libraries(CalibTest SlamCore Misc ${PTHREADS_LIBRARY} ${catkin_LIBRARIES} ${cv_bridge_LIBRARIES})
 
-add_executable(Sim Examples/Sim.cpp)
-target_link_libraries(Sim SlamCore Misc ${PTHREADS_LIBRARY} ${catkin_LIBRARIES} ${cv_bridge_LIBRARIES})
 #add_executable(RosSlamTest Examples/RosSlamTest.cpp)
 #target_link_libraries(RosSlamTest SlamCore ${PTHREADS_LIBRARY} ${catkin_LIBRARIES})
 
 add_executable(Reloc Examples/Reloc.cpp)
 target_link_libraries(Reloc SlamCore Misc  ${PTHREADS_LIBRARY} ${catkin_LIBRARIES} ${cv_bridge_LIBRARIES})
+endif()
 endif()
 
 

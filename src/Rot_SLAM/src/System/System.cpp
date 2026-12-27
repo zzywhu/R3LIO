@@ -302,7 +302,7 @@ bool System::getRasterAngle(const double &curTime) {
       deltaAngle += 2 * M_PI;
     else if (deltaAngle > M_PI)
       deltaAngle -= 2 * M_PI;
-    _curMotorAngle =
+    _curMotorAngle = frontTime == popTime ? frontAngle :
         popAngle + (deltaAngle * (curTime - popTime) / (frontTime - popTime));
     if (_curMotorAngle < 0) _curMotorAngle += 2 * M_PI;
     if (_curMotorAngle > 2 * M_PI) _curMotorAngle -= 2 * M_PI;
@@ -417,57 +417,14 @@ void System::motorMotionCompensation() {
 }
 
 void System::motorMotionCompensationZGforSIM() {
-  sort(_measures.lidar->begin(), _measures.lidar->end(), timeComprator);
-  /*** undistort each lidar point (backward propagation) ***/
-  double dt, curAngle, endAngle;
-  auto it_pcl = _measures.lidar->points.end() - 1;
-  endAngle = _measures.tMotorAngles.back().second;
-
-  // std::ofstream fFrameOfs =std::ofstream(string(ROOT_DIR) +
-  // "PCD/"+std::to_string(_lidarBegTime)+".txt", std::ios::trunc |
-  // std::ios::in); static std::ofstream fTotalOfs
-  // =std::ofstream(string(ROOT_DIR) + "PCD/all.txt", std::ios::trunc |
-  // std::ios::in);
-  for (auto it_kp = _measures.tMotorAngles.end() - 1;
-       it_kp != _measures.tMotorAngles.begin(); it_kp--) {
-    auto head = it_kp - 1;
-    auto tail = it_kp;
-
-    double deltaAngle = tail->second - head->second;
-    double deltaTime = tail->first - head->first;
-    if (deltaTime < 1e-9) continue;
-    if (deltaAngle < -M_PI)
-      deltaAngle += 2 * M_PI;
-    else if (deltaAngle > M_PI)
-      deltaAngle -= 2 * M_PI;
-    double motorSpeed = deltaAngle / deltaTime;
-
-    double offsetTime = head->first - _measures.lidar_beg_time;
-    // std::cout<<"motor:"<<offsetTime<<"-"<<tail->first -
-    // _measures.lidar_beg_time<<std::endl;
-    std::cout << "angle:" << head->second << "-" << tail->second << std::endl;
-    for (; it_pcl->curvature / double(1000) > offsetTime; it_pcl--) {
-      dt = it_pcl->curvature / double(1000) - offsetTime;
-      curAngle = motorSpeed * dt + head->second;
-      // std::cout<<"lid:"<<it_pcl->curvature / double(1000)
-      // <<"->"<<curAngle<<std::endl;
-      Eigen::Matrix3d R;
-      Eigen::Vector3d t;
-      //_cloudAxisTransfer->CalculatePose(rad2deg(curAngle), R, t);
-      //_cloudAxisTransfer->getLid2IMUTrans(curAngle, R, t);
-      // std::cout << curAngle << std::endl;
-      _cloudAxisTransfer->getLid2IMUTransRefineforSIM(curAngle, R, t);
-      Eigen::Vector3d pOri(it_pcl->x, it_pcl->y, it_pcl->z);
-      Eigen::Vector3d pTrans = R * pOri + t;
-      it_pcl->x = pTrans(0);
-      it_pcl->y = pTrans(1);
-      it_pcl->z = pTrans(2);
-
-      // fFrameOfs<<std::fixed<<std::setprecision(8)<<pOri(0)<<","<<pOri(1)<<","<<pOri(2)<<","<<rad2deg(curAngle)<<std::endl;
-      // fTotalOfs<<std::fixed<<std::setprecision(8)<<pTrans(0)<<","<<pTrans(1)<<","<<pTrans(2)<<","<<rad2deg(curAngle)<<std::endl;
-      if (it_pcl == _measures.lidar->points.begin()) break;
-    }
-    if (it_pcl == _measures.lidar->points.begin()) break;
+  // Gazebo RaySensor returns a single snapshot. Use the interpolated joint
+  // angle at its timestamp for every point, including the very first point.
+  Eigen::Matrix3d R;
+  Eigen::Vector3d t;
+  _cloudAxisTransfer->getLid2IMUTransRefineforSIM(_curMotorAngle, R, t);
+  for (auto &point : _measures.lidar->points) {
+    const Eigen::Vector3d p(point.x, point.y, point.z);
+    point.getVector3fMap() = (R * p + t).cast<float>();
   }
 }
 
@@ -2157,8 +2114,8 @@ void System::loadParams(const std::string &filePath) {
 
 bool System::initSystem() {
   resetObservabilityAnalysis();
-  _imgProcesser.startThread();
-  std::cout << "imgprocesser started!" << std::endl;
+  // Only visualization may lag the scan being processed.
+  if (!_config._isUseIntensity) _imgProcesser.startThread();
 
   if (_config._isEnable3DViewer) {
     initPCLViewer();

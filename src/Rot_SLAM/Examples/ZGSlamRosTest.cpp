@@ -28,7 +28,7 @@
 #include "plog/Log.h"
 #include "rigelslam_rot/motor.h"
 
-#define OFFLINE_TEST 0
+#include <filesystem>
 #define OUTPUT_LOG 0
 
 namespace Hesai_ZG_ros {
@@ -970,7 +970,9 @@ void imuCallback(const sensor_msgs::Imu::ConstPtr &msgIn) {
   _sys->_lastImuTimestamp = msg->header;
   _sys->_imuBuffer.push_back(msg);
 
+#ifndef R3LIO_DEVICE_ONLY
   _imuDataList.emplace_back(msg);
+#endif
 
   // push all IMU meas into Init_LI
   if (!_sys->mutableConfig()._isImuInitialized && !_sys->_isDataAccumFinished)
@@ -1333,7 +1335,7 @@ void setParams() {
 
   _sys->_config._isEnableBA = false;
 
-  _sys->_config._isLoopEn = true;
+  _sys->_config._isLoopEn = false;
   LoopCloser::mutableConfig()._poseGraphOptimizationMethod = "ceres";
   LoopCloser::mutableConfig()._coolingSubmapNum = 2;
   LoopCloser::mutableConfig()._numFrameLargeDrift = 6000;
@@ -1349,8 +1351,8 @@ void setParams() {
   LoopCloser::mutableConfig()._isPgoIncremental = false;
   LoopCloser::mutableConfig()._isStoreFrameBlock = true;
   LoopCloser::mutableConfig()._frameStoreInterval = 1;
-  LoopCloser::mutableConfig()._isCorrectRealTime = true;
-  LoopCloser::mutableConfig()._isLoopDetectEn = true;
+  LoopCloser::mutableConfig()._isCorrectRealTime = false;
+  LoopCloser::mutableConfig()._isLoopDetectEn = false;
   LoopCloser::mutableConfig()._isOutputPCD = false;
   LoopCloser::mutableConfig()._frontendWinSize = 100;
 
@@ -1368,7 +1370,58 @@ void setParams() {
   _sys->_config._isSaveMap = false;
 }
 
-void loadRosParams(ros::NodeHandle &nh) {
+#ifdef R3LIO_DEVICE_ONLY
+namespace fs = std::filesystem;
+
+// The core clears PCD and BAdata on startup. Never use an existing run folder.
+static void prepareDeviceRun(const fs::path &package, const fs::path &work,
+                             bool useIntensity) {
+  if (!fs::create_directories(work))
+    throw std::runtime_error("Workspace must be new: " + work.string());
+  fs::current_path(work);
+  for (const auto &dir : {"result", "PCD", "MapResult", "Log"})
+    fs::create_directory(dir);
+  if (useIntensity) {
+    const auto model = "weights/model_320x320_tiny.onnx";
+    fs::create_directory("weights");
+    fs::copy_file(package / model, model);
+  }
+  plog::init(plog::debug, "mapOptimization.txt", 64 * 1024 * 1024, 2);
+}
+#endif
+
+#ifdef R3LIO_OFFLINE_EXPORT
+
+// Read the same parameters as run.launch without a ROS master or live topics.
+struct BagParams {
+  YAML::Node node;
+  explicit BagParams(const fs::path &package) {
+    const auto config = package / "config";
+    node = YAML::LoadFile((config / "params.yaml").string())["rigelslam_rot"];
+    if (!node.IsMap())
+      throw std::runtime_error("Missing rigelslam_rot parameters");
+    node["equipmentParamsFile"] = (config / "equipment_param.txt").string();
+    node["observabilityMetricsDir"] = "observability_experiments";
+    node["saveDirectory"] = ".";
+    // Offline EasyColor export always uses the uncorrected frontend estimates.
+    node["loopClosureEnableFlag"] = false;
+    node["loopcorrect"] = false;
+    node["saveMap"] = true;
+    node["isOutputIMU"] = false;
+  }
+
+  template <class T>
+  void param(const std::string &name, T &out, const T &fallback) const {
+    const auto value = node[name.substr(name.find_last_of('/') + 1)];
+    out = value ? value.as<T>() : fallback;
+  }
+};
+using ParamSource = BagParams;
+#else
+using ParamSource = ros::NodeHandle;
+#endif
+
+void loadRosParams(ParamSource &nh) {
   nh.param<double>("rigelslam_rot/minRange",
                    LidarProcess::mutableConfig()._blindMin, 0);
   nh.param<double>("rigelslam_rot/ridus_k", _sys->_config._radius_k, 3);
@@ -1403,6 +1456,7 @@ void loadRosParams(ros::NodeHandle &nh) {
                  false);
   nh.param<bool>("rigelslam_rot/loopClosureEnableFlag", _sys->_config._isLoopEn,
                  false);
+  LoopCloser::mutableConfig()._isLoopDetectEn = _sys->_config._isLoopEn;
   nh.param<bool>("rigelslam_rot/saveMap", _sys->_config._issavemap, false);
   nh.param<bool>("rigelslam_rot/extrinsicEstimationEn",
                  _sys->_config._isEstiExtrinsic, true);
@@ -1425,15 +1479,13 @@ void loadRosParams(ros::NodeHandle &nh) {
   _lastTaskPath = _saveDirectory + "/lastTaskInfo.bin";
 
   _sys->_cloudAxisTransfer = new ZGAxisTransfer();
-  _sys->_cloudAxisTransfer->ReadEquipmentParams(extrinsicFilePath.c_str());
-  _sys->_cloudAxisTransfer->readZGExtrinsic(extrinsicFilePath.c_str());
+  if (!_sys->_cloudAxisTransfer->ReadEquipmentParams(extrinsicFilePath.c_str()) ||
+      !_sys->_cloudAxisTransfer->readZGExtrinsic(extrinsicFilePath))
+    throw std::runtime_error("Cannot read equipment file " + extrinsicFilePath);
 
-  if (_scanScene == "Street" || _scanScene == "OpenCountry" ||
-      _scanScene == "Terrian" || _scanScene == "Building" ||
-      _scanScene == "forest")
-    _sys->mutableConfig()._matchMethod = 0;
-  else
-    _sys->mutableConfig()._matchMethod = 1;
+  nh.param<int>("rigelslam_rot/matchMethod", _sys->_config._matchMethod, 1);
+  if (_sys->config()._matchMethod != 0 && _sys->config()._matchMethod != 1)
+    throw std::runtime_error("matchMethod must be 0 (kd-tree) or 1 (VoxelMap)");
   if (_scanScene == "Indoor" || _scanScene == "UndergroundPark" ||
       _scanScene == "Stair" || _scanScene == "Tunnel" ||
       _scanScene == "Windrow" || _scanScene == "SteelStructure" ||
@@ -1538,20 +1590,130 @@ void createWorkspace() {
   mkdir(_workspace.c_str(), 0777);
 }
 
+#ifdef R3LIO_OFFLINE_EXPORT
+namespace {
+void processReadyScans() {
+  while (!_sys->_lidarBuffer.empty()) {
+    const auto queued = _sys->_lidarBuffer.size();
+    if (!_sys->syncPackages(_sys->_measures)) {
+      if (_sys->_lidarBuffer.size() < queued) continue;  // rejected scan
+      break;  // wait for IMU / motor coverage
+    }
+    _sys->mapping();
+    ++_sys->_frameId;
+    if (_sys->_frameId % 100 == 0)
+      std::cout << "[R3LIO] processed " << _sys->_frameId << " scans" << std::endl;
+  }
+}
+
+void convertBag(const fs::path &input, const fs::path &package,
+                const fs::path &work) {
+  rosbag::Bag bag(input.string(), rosbag::bagmode::Read);
+  const std::vector<std::string> topics{_lidTopic, _imuTopic, _motorTopic};
+  rosbag::View view(bag, rosbag::TopicQuery(topics));
+  std::set<std::string> found;
+  for (auto *c : view.getConnections()) {
+    const auto &t = c->topic;
+    const char *md5 =
+        t == _lidTopic
+            ? ros::message_traits::MD5Sum<sensor_msgs::PointCloud2>::value()
+            : t == _imuTopic
+                  ? ros::message_traits::MD5Sum<sensor_msgs::Imu>::value()
+                  : ros::message_traits::MD5Sum<rigelslam_rot::motor>::value();
+    if (c->md5sum != md5)
+      throw std::runtime_error("Unexpected message type on " + t);
+    found.insert(t);
+  }
+  for (const auto &topic : topics)
+    if (!found.count(topic)) throw std::runtime_error("Missing topic " + topic);
+
+  BagParams params(package);
+  prepareDeviceRun(package, work, params.node["useintensity"].as<bool>(false));
+  if (params.node["updatemethod"].as<int>() != 0)
+    throw std::runtime_error("EasyColor export requires IKFoM");
+  _sys = new System();
+  setParams();
+  loadRosParams(params);
+  if (!_sys->initSystem())
+    throw std::runtime_error("System initialization failed");
+  std::cout << "[R3LIO] IKFoM, "
+            << (_sys->config()._matchMethod == 1 ? "VoxelMap" : "kd-tree")
+            << ", loop closure disabled, original EasyColor export" << std::endl;
+  size_t lidarCount = 0;
+  for (const auto &m : view) {
+    if (m.getTopic() == _imuTopic) {
+      imuCallback(m.instantiate<sensor_msgs::Imu>());
+    } else if (m.getTopic() == _motorTopic) {
+      motorCallback(m.instantiate<rigelslam_rot::motor>());
+    } else {
+      const auto cloud = m.instantiate<sensor_msgs::PointCloud2>();
+      if (lidarCount++ == 0) {
+        using F = sensor_msgs::PointField;
+        const std::map<std::string, uint8_t> expected{
+            {"x", F::FLOAT32}, {"y", F::FLOAT32}, {"z", F::FLOAT32},
+            {"intensity", F::UINT16}, {"ring", F::UINT16}, {"time", F::FLOAT64}};
+        for (const auto &[name, type] : expected) {
+          const auto field = std::find_if(cloud->fields.begin(), cloud->fields.end(),
+              [&](const auto &f) { return f.name == name && f.datatype == type; });
+          if (field == cloud->fields.end())
+            throw std::runtime_error("Missing or incompatible LiDAR field " + name);
+        }
+      }
+      lidarCallback(cloud);
+      processReadyScans();
+    }
+  }
+  processReadyScans();
+  if (!_sys->fout_traj_ba.is_open())
+    throw std::runtime_error("No valid IKFoM poses after initialization");
+  _sys->fout_traj_ba.close();
+  if (!_sys->fout_traj_ba)
+    throw std::runtime_error("Failed to write BAdata/lidar_poses.txt");
+  std::cout << "[R3LIO] finished " << lidarCount << " LiDAR messages"
+            << std::endl;
+}
+}  // namespace
+
+int main(int argc, char **argv) {
+  google::InitGoogleLogging(argv[0]);
+  ros::Time::init();
+  try {
+    if (argc != 4)
+      throw std::runtime_error("Usage: r3lio_bag BAG PACKAGE_DIR NEW_WORK_DIR");
+    convertBag(fs::absolute(argv[1]), fs::absolute(argv[2]),
+               fs::absolute(argv[3]));
+    return EXIT_SUCCESS;
+  } catch (const std::exception &err) {
+    std::cerr << "[R3LIO] " << err.what() << std::endl;
+    return EXIT_FAILURE;
+  }
+}
+#else
 int main(int argc, char **argv) {
   google::InitGoogleLogging("XXX");
   google::SetCommandLineOption("GLOG_minloglevel", "2");
 
-  plog::init(plog::debug,
-             "/home/zzy/RigelSLAM_Rot/devel/logs/mapOptimization.txt",
-             64 * 1024 * 1024, 2);
-
   ros::init(argc, argv, "ZGSlamRosTest");
   ros::NodeHandle _nh;
 
-  _sys = new System();
-  setParams();
-  loadRosParams(_nh);
+  try {
+#ifdef R3LIO_DEVICE_ONLY
+    std::string work;
+    if (!_nh.getParam("rigelslam_rot/saveDirectory", work) || !fs::path(work).is_absolute())
+      throw std::runtime_error("Set an absolute output_dir via roslaunch rigelslam_rot run.launch");
+    prepareDeviceRun(R3LIO_PACKAGE_DIR, work,
+                     _nh.param("rigelslam_rot/useintensity", false));
+    ROS_INFO_STREAM("R3LIO output: " << work << "/BAdata");
+#else
+    plog::init(plog::debug, "mapOptimization.txt", 64 * 1024 * 1024, 2);
+#endif
+    _sys = new System();
+    setParams();
+    loadRosParams(_nh);
+  } catch (const std::exception &err) {
+    ROS_FATAL_STREAM(err.what());
+    return EXIT_FAILURE;
+  }
 
   if (!_sys->initSystem()) {
     std::cerr << "System initializing failed!" << std::endl;
@@ -1617,103 +1779,10 @@ int main(int argc, char **argv) {
   // getrusage(RUSAGE_SELF, &rs1);
   double availableMemOri = getAvailableMemory();
 
-#if OFFLINE_TEST
-  ///////////////Offline mode//////////////////
-  if (argc < 1) {
-    std::cout << "Not enough params!" << std::endl;
-    return EXIT_FAILURE;
-  }
-  std::string bagPath = argv[1];
-  rosbag::Bag bag;
-  bag.open(bagPath, rosbag::bagmode::Read);
-  std::vector<std::string> topics;
-  topics.push_back("/ZG/Motor");
-  topics.push_back("/ZG/IMU_data");
-  topics.push_back("/ZG/lidar");
-  rosbag::View view(bag, rosbag::TopicQuery(topics));
-  std::cout << "Collecting imu and motor messages..." << std::endl;
-  for (auto const &m : view) {
-    rigelslam_rot::motor::ConstPtr motorMsg =
-        m.instantiate<rigelslam_rot::motor>();
-    if (motorMsg != nullptr) motorCallback(motorMsg);
-
-    sensor_msgs::ImuConstPtr imuMsg = m.instantiate<sensor_msgs::Imu>();
-    if (imuMsg != nullptr) imuCallback(imuMsg);
-
-    sensor_msgs::PointCloud2ConstPtr lidMsg =
-        m.instantiate<sensor_msgs::PointCloud2>();
-    if (lidMsg) {
-      TicToc frameTime;
-      lidarCallback(lidMsg);
-      if (_sys->syncPackages(_sys->_measures)) {
-        // checkFilterPointNum();
-        // checkMatchMethod();
-
-        if (!_sys->config()._isMotorInitialized)
-          _sys->motorInitialize();
-        else
-          _sys->mapping();
-
-        // for display
-        publishPath(pubPath);
-        publishOdometry(pubOdomAftMapped);
-        publishFrameBody(pubLaserCloudFullBody);
-        // publishMap(pubMap);
-        publishMapIncremental(pubMap);
-        publishLoopInfos();
-
-        addControlPoint();
-
-        if (_sys->_frameId % 20 == 0) malloc_trim(0);
-
-        _memUsage = availableMemOri - getAvailableMemory();
-        _meanFrameTime += (frameTime.toc() - _meanFrameTime) / 100;
-        printf("Frame procecssed time %f ms\n", _meanFrameTime);
-        printf("Memory usage %lf Gb\n", std::max(0., _memUsage));
-#if OUTPUT_LOG
-        fStatOfs << std::fixed << std::setprecision(8) << _meanFrameTime << ","
-                 << _memUsage << std::endl;
-#endif
-        std::cout << "Frame id: " << _sys->_frameId << std::endl << std::endl;
-        _sys->_frameId++;
-        // PAUSE;
-      }
-    }
-  }
-
-  bag.close();
-  _sys->saveMap(true);  // save frames cloud left
-
-  if (!_sys->loopCloser()->config()._isCorrectRealTime)
-    _sys->correctLoop();  // loop closing after all loop info detected
-
-  // for display
-  // publishMap(pubMap, true);
-  publishPath(pubPath);
-  publishOdometry(pubOdomAftMapped);
-  publishFrameBody(pubLaserCloudFullBody);
-  // publish_frame_world(pubLaserCloudFull);
-  publishLoopInfos();
-
-  if (!_sys->_loopCloser->isFinished()) {
-    _sys->_loopCloser->requestFinish();
-    std::cout << "Loopcloser request finish" << std::endl;
-    while (!_sys->_loopCloser->isFinished()) usleep(5000);
-  }
-  if (_isContinueTask) _sys->processContinualTask(_lastTaskPath);
-  _sys->saveLastTaskInfo(_lastTaskPath);
-
-  saveRawData();
-  saveControlPointInfoFile();
-
-  return EXIT_SUCCESS;
-#endif  // OFFLINE_TEST
 
   ///////////////online mode///////////////////
   signal(SIGINT, sigHandle);
-  bool status = ros::ok();
-  while (status) {
-    if (_exitFlag) break;
+  while (ros::ok() && !_exitFlag) {
     ros::spinOnce();
 
     if (_sys->syncPackages(_sys->_measures)) {
@@ -1732,9 +1801,9 @@ int main(int argc, char **argv) {
       // {
       //     cv::imwrite("/home/zzy/SLAM/my_slam_work/src/Rot_intensity_augm_LIVO/image/sparse.png",_sys->_intensityImg);
       // }
-      publishImage(pubImg);
-      publishImage_left(pubImg_left);
-      publishImage_right(pubImg_right);
+      if (!_sys->_matchImg.empty()) publishImage(pubImg);
+      if (!_sys->_matchImg_left.empty()) publishImage_left(pubImg_left);
+      if (!_sys->_matchImg_right.empty()) publishImage_right(pubImg_right);
       // if(_sys->_frameId>50)
       // {
       //      cv::imwrite("/home/zzy/SLAM/mri-mms/src/Rot_intensity_augm_LIVO/image/left/"+std::to_string(_sys->_frameId)+".png",_sys->_matchImg_left);
@@ -1764,28 +1833,22 @@ int main(int argc, char **argv) {
       std::cout << "Frame id: " << _sys->_frameId << std::endl << std::endl;
 
       _sys->_frameId++;
+    } else {
+      ros::WallDuration(0.001).sleep();
     }
   }
 
   _sys->saveMap(true);  // save frames cloud left
 
-  // savemap
-  if (_sys->_config._issavemap) {
-    _sys->Savemap();
+  if (auto *loop = _sys->loopCloser()) {
+    if (_sys->_config._issavemap) _sys->Savemap();
+    if (!loop->isFinished()) {
+      loop->requestFinish();
+      while (!loop->isFinished()) usleep(5000);
+    }
+    if (_isContinueTask) _sys->processContinualTask(_lastTaskPath);
+    _sys->saveLastTaskInfo(_lastTaskPath);
   }
-
-  //_sys->Savetraj();
-
-  //_sys->correctLoop(); //loop closing after all loop info detected
-
-  if (!_sys->_loopCloser->isFinished()) {
-    _sys->_loopCloser->requestFinish();
-    std::cout << "Loopcloser request finish" << std::endl;
-    while (!_sys->_loopCloser->isFinished()) usleep(5000);
-  }
-
-  if (_isContinueTask) _sys->processContinualTask(_lastTaskPath);
-  _sys->saveLastTaskInfo(_lastTaskPath);
 
   // saveRawData();
   // saveControlPointInfoFile();
@@ -1804,3 +1867,4 @@ int main(int argc, char **argv) {
 
   return EXIT_SUCCESS;
 }
+#endif  // R3LIO_OFFLINE_EXPORT

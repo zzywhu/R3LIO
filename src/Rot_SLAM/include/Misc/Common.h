@@ -25,8 +25,10 @@
 #include "ImuData.h"
 #include "Pose6D.h"
 #include "GNSSData.h"
+#ifndef R3LIO_DEVICE_ONLY
 #include <torch/torch.h>
 #include <torch/script.h>
+#endif
 
 #ifdef __SHARED_LIBS__
 #ifdef __DLL_EXPORTS__
@@ -94,6 +96,7 @@ const M3D Eye3d(M3D::Identity());
 const V3D Zero3d(0, 0, 0);
 const M4D Eye4d(M4D::Identity());
 
+#ifndef R3LIO_DEVICE_ONLY
 struct BEVFrame {
     std_msgs::Header header;
     cv::Mat img_photo_u8;
@@ -126,6 +129,7 @@ struct BEVFrame {
         return f;
     }
 };
+#endif
 
 typedef std::vector<MatchedInfo> MatchedInfoList;
 

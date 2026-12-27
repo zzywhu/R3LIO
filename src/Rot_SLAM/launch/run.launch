@@ -1,12 +1,14 @@
 <launch>
-  <!-- Launch file for velodyne16 VLP-16 LiDAR -->
-
-    <arg name="rviz" default="true" />
+  <arg name="rviz" default="true" />
+  <arg name="output_dir" default="$(find rigelslam_rot)/output/$(anon live)" />
   <rosparam file="$(find rigelslam_rot)/config/params.yaml" command="load" />
-   <node pkg="rigelslam_rot" type="ZGSlamRosTest" name="ZGSlamRosTest" output="screen" />
-
-    <group if="$(arg rviz)">
-        <node launch-prefix="nice" pkg="rviz" type="rviz" name="rviz" args="-d $(find rigelslam_rot)/rviz_config/loam_livox_color.rviz" />
-    </group>
-
+  <group ns="rigelslam_rot">
+    <param name="equipmentParamsFile" value="$(find rigelslam_rot)/config/equipment_param.txt" />
+    <param name="detector_config_path" value="$(find rigelslam_rot)/config/LoopConfig.yaml" />
+    <param name="saveDirectory" value="$(arg output_dir)" />
+    <param name="observabilityMetricsDir" value="$(arg output_dir)/observability_experiments" />
+  </group>
+  <node pkg="rigelslam_rot" type="ZGSlamRosTest" name="ZGSlamRosTest" output="screen" />
+  <node if="$(arg rviz)" launch-prefix="nice" pkg="rviz" type="rviz" name="rviz"
+        args="-d $(find rigelslam_rot)/rviz_config/loam_livox_color.rviz" />
 </launch>

@@ -58,13 +58,16 @@ public:
 public:
     //Read device parameters
     bool ReadEquipmentParams(const char *path) {
-        FILE *fp = fopen(path, "r+");
+        FILE *fp = fopen(path, "r");
         if (!fp) {
             printf("error cannot params file: %s\n", path);
             return false;
         }
         double benchmarkA, shift_Z_A, D, X, Y, Z; //
-        fscanf(fp, "%lf %lf %lf %lf %lf %lf", &benchmarkA, &shift_Z_A, &D, &X, &Y, &Z);
+        if (fscanf(fp, "%lf %lf %lf %lf %lf %lf", &benchmarkA, &shift_Z_A, &D, &X, &Y, &Z) != 6) {
+            fclose(fp);
+            return false;
+        }
         m_shift_angle_Z = shift_Z_A;
         m_benchmark_angle = benchmarkA;
 
@@ -97,14 +100,17 @@ public:
     }
 
     bool readZGExtrinsic(const std::string &paramPath) {
-        FILE *fp = fopen(paramPath.c_str(), "r+");
+        FILE *fp = fopen(paramPath.c_str(), "r");
         if (!fp) {
             printf("Failed opening param file: %s\n", paramPath.c_str());
             return false;
         }
-        fscanf(fp, "%lf %lf %lf %lf %lf %lf",
-               &motoraxis(0), &motoraxis(1), &motoraxis(2),
-               &trans(0), &trans(1), &trans(2));
+        if (fscanf(fp, "%lf %lf %lf %lf %lf %lf",
+                   &motoraxis(0), &motoraxis(1), &motoraxis(2),
+                   &trans(0), &trans(1), &trans(2)) != 6) {
+            fclose(fp);
+            return false;
+        }
 
         _RLI_calib.matrix() << 0, 0.939693, 0.34202, 0.122378,
             -1, 0, 0, 0.033,
@@ -207,19 +213,10 @@ public:
     }
 
     void getLid2IMUTransRefineforSIM(const double &motorAngle, Eigen::Matrix3d &Ril, Eigen::Vector3d &til) {
-        _RLI_calib.matrix() << 0.8658698, 0.0000000, -0.5002694, -0.089,
-            0.0000000, 1.0000000, 0.0000000, -0.000,
-            0.5002694, 0.0000000, 0.8658698, 0.288,
-            0, 0, 0, 1;
-        Eigen::Affine3d Til = _RLI_calib * _fixPart_new.inverse() * Eigen::AngleAxisd(motorAngle, Eigen::Vector3d::UnitX()) * _fixPart_new;
-
-        Ril = Til.linear();
-        til = Til.translation();
-
-        // std::cout << "Ril: \n"
-        //           << Ril << std::endl;
-        // std::cout << "til: \n"
-        //           << til.transpose() << std::endl;
+        // scout_gazebo/base.xacro: the VLP-16 optical center lies on the shaft.
+        Ril = (Eigen::AngleAxisd(-M_PI / 6, Eigen::Vector3d::UnitY()) *
+               Eigen::AngleAxisd(motorAngle, Eigen::Vector3d::UnitX())).toRotationMatrix();
+        til << -0.07, 0.0, 0.255;
     }
 
 private:

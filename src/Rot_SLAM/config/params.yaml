@@ -13,8 +13,9 @@ rigelslam_rot:
   maxRange: 80.0
   scanLines: 16
   historyKeyframeSearchRadius: 10
-  loopcorrect: true
-  loopClosureEnableFlag: true
+  matchMethod: 1  # 1: VoxelMap, 0: kd-tree
+  loopcorrect: false
+  loopClosureEnableFlag: false
   useintensity: false
   ridus_k: 3.0
   cov_type: 1

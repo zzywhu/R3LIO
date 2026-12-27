@@ -1,12 +1,12 @@
 rigelslam_rot:
-  detector_config_path: /home/zzy/SLAM/R3LIO/src/Rot_SLAM/config/LoopConfig.yaml
-  saveDirectory: /home/zg/catkin_ws/tmp/
-  saveRawPath: /home/zg/catkin_ws/renderbag/2024-11-18-16-46-49.raw
-  equipmentParamsFile: /home/zzy/SLAM/R3LIO/src/Rot_SLAM/config/equipment_param_sim.txt
+  detector_config_path: $(find rigelslam_rot)/config/LoopConfig.yaml
+  saveDirectory: $(env HOME)/.ros/
+  saveRawPath: ""
+  equipmentParamsFile: $(find rigelslam_rot)/config/equipment_param_sim.txt
   isPlayBackTask: false
-  playBackFileName: /home/zg/catkin_ws/originbag/2024-11-18-16-46-49.bin
+  playBackFileName: ""
   isContinueTask: false
-  scanSceneName: Steet
+  scanSceneName: Indoor
   isOutputIMU: true
   isOutputFeature: false
   minRange: 1.0
@@ -19,12 +19,12 @@ rigelslam_rot:
   ridus_k: 3
   cov_type: 1
   updatemethod: 0 #0:Ikfom 1:LSQ with IMU
-  extrinsicEstimationEn: true
-  observabilityMetricsEn: true
+  extrinsicEstimationEn: false
+  observabilityMetricsEn: false
   observabilityMetricsWhiten: true
   observabilityMetricsWindowSize: 20
   observabilityMetricsRankRatio: 0.001
-  observabilityMetricsDir: /home/zzy/SLAM/R3LIO/src/Rot_SLAM/observability_experiments
-  saveMap: true
+  observabilityMetricsDir: $(find rigelslam_rot)/observability_experiments
+  saveMap: false
   GravityAlign: false
   usemutiview: true

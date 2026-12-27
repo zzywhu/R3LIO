@@ -8,14 +8,14 @@ project(scout_gazebo)
 ## if COMPONENTS list like find_package(catkin REQUIRED COMPONENTS xyz)
 ## is used, also find other catkin packages
 
-set(controller_manager /opt/ros/noetic/lib/controller_manager)
+find_package(gazebo REQUIRED)
 find_package(catkin REQUIRED COMPONENTS
   gazebo_plugins
   gazebo_ros
-  gazebo_ros_control
+  roscpp
+  sensor_msgs
   urdf
   xacro
-  controller_manager
   message_generation
   std_msgs
 )
@@ -111,7 +111,7 @@ generate_messages(
 catkin_package(
 #  INCLUDE_DIRS include
 #  LIBRARIES scout_gazebo
-  CATKIN_DEPENDS gazebo_plugins gazebo_ros gazebo_ros_control urdf xacro message_runtime std_msgs
+  CATKIN_DEPENDS gazebo_plugins gazebo_ros roscpp sensor_msgs urdf xacro message_runtime std_msgs
 #  DEPENDS system_lib
 )
 
@@ -210,3 +210,10 @@ include_directories(
 
 ## Add folders to be run by python nosetests
 # catkin_add_nosetests(test)
+
+add_library(scout_spin_motor SHARED src/spin_motor.cpp)
+target_compile_features(scout_spin_motor PRIVATE cxx_std_17)
+target_include_directories(scout_spin_motor SYSTEM PRIVATE ${GAZEBO_INCLUDE_DIRS})
+target_link_libraries(scout_spin_motor ${catkin_LIBRARIES} ${GAZEBO_LIBRARIES})
+add_dependencies(scout_spin_motor ${${PROJECT_NAME}_EXPORTED_TARGETS} ${catkin_EXPORTED_TARGETS})
+install(TARGETS scout_spin_motor LIBRARY DESTINATION ${CATKIN_PACKAGE_LIB_DESTINATION})

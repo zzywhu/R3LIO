@@ -163,7 +163,6 @@ void RGBpointBodyLidarToIMU(PointType const *const pi, PointType *const po) {
 void publishImage(const ros::Publisher &pubImage) {
   // 确保图像有效
   if (_sys->_matchImg.empty()) {
-    ROS_ERROR("Input image is empty!");
     return;
   }
   // 根据图像通道数选择编码格式
@@ -196,18 +195,17 @@ void publishImage(const ros::Publisher &pubImage) {
 }
 void publishImage_left(const ros::Publisher &pubImage) {
   // 确保图像有效
-  if (_sys->_matchImg.empty()) {
-    ROS_ERROR("Input image is empty!");
+  if (_sys->_matchImg_left.empty()) {
     return;
   }
   // 根据图像通道数选择编码格式
   std::string encoding;
-  if (_sys->_matchImg.type() == CV_8UC1) {
+  if (_sys->_matchImg_left.type() == CV_8UC1) {
     encoding = "mono8";  // 单通道灰度图
-  } else if (_sys->_matchImg.type() == CV_8UC3) {
+  } else if (_sys->_matchImg_left.type() == CV_8UC3) {
     encoding = "bgr8";  // 三通道彩色图
   } else {
-    ROS_ERROR("Unsupported image type: %d", _sys->_matchImg.type());
+    ROS_ERROR("Unsupported image type: %d", _sys->_matchImg_left.type());
     return;
   }
   // 创建 sensor_msgs::Image 消息
@@ -231,7 +229,6 @@ void publishImage_left(const ros::Publisher &pubImage) {
 void publishImage_right(const ros::Publisher &pubImage) {
   // 确保图像有效
   if (_sys->_matchImg_right.empty()) {
-    ROS_ERROR("Input image is empty!");
     return;
   }
   // 根据图像通道数选择编码格式
@@ -386,6 +383,7 @@ void publishPath(const ros::Publisher &pubPath) {
 
     msg_body_pose.header.stamp = ros::Time().fromSec(_sys->_lidarEndTime);
     msg_body_pose.header.frame_id = "odom";
+    _path.header = msg_body_pose.header;
     _path.poses.push_back(msg_body_pose);
     pubPath.publish(_path);
   }
@@ -852,83 +850,33 @@ void addControlPoint() {
   _ctrlPointsInfos.push_back(ctrlPtInfoForPlayback);
 }
 
-void lidCallback(PPointCloud::Ptr cloudIn, double lidTime) {
-  //    if(!_sys->mergeNConsecutiveScans(_sys->_config._nMergedFrames, cloudIn,
-  //    lidTime))
-  //        return;
-  if (lidTime < _sys->_lidarEndTime) {
-    std::cout << "Lidar end time:" << _sys->_lidarEndTime << std::endl;
-    std::cout << "lidTime:" << _sys->_lidarEndTime << std::endl;
-    std::cerr << "lidar loop back, clear buffer" << std::endl;
-    _sys->_lidarBuffer.clear();
-    _sys->_timeBuffer.clear();
-  }
-  _sys->_lidarBegTime = lidTime;
-  // cout << std::fixed << std::setprecision(6) << "Lidar beg time: " << lidTime
-  // << endl;
-
-  if (!_sys->_config._isCutFrame) {
-    PointCloudXYZI::Ptr cloudOut(new PointCloudXYZI());
-    _sys->_lidarProcessor->process(cloudIn, lidTime, cloudOut);
-
-    _sys->_lidarBuffer.push_back(cloudOut);
-    _sys->_timeBuffer.push_back(lidTime);
-    // std::cout<<"Lidar begin:"<<cloudOut->front().curvature<<std::endl;
-    // std::cout<<"Lidar end:"<<cloudOut->back().curvature<<std::endl;
-  } else {
-    static int scanCount = 0;
-    deque<PointCloudXYZI::Ptr> ptrQueue;
-    deque<double> timeQueue;
-
-    _sys->_lidarProcessor->processCutFrameCloud(
-        cloudIn, lidTime, ptrQueue, timeQueue, _sys->_config._cutFrameNum,
-        scanCount++);
-    while (!ptrQueue.empty() && !timeQueue.empty()) {
-      _sys->_lidarBuffer.push_back(ptrQueue.front());
-      ptrQueue.pop_front();
-      _sys->_timeBuffer.push_back(timeQueue.front() / double(1000));  // unit:s
-      timeQueue.pop_front();
-    }
-  }
-}
-
 void lidarCallback(const sensor_msgs::PointCloud2::ConstPtr &msg) {
-  _sys->_mtxBuffer.lock();
-#if OUTPUT_LOG
-  static std::ofstream lidSeqOfs =
-      std::ofstream(_workspace + "/lidSeq", std::ios::trunc | std::ios::in);
-  // lidSeqOfs<<std::setprecision(9)<<std::fixed<<" "<<msg->header.seq<<"
-  // "<<msg->header.stamp.toSec()<<std::endl;
-  lidSeqOfs << std::setprecision(9) << std::fixed << _msgCount++ << " "
-            << msg->header.seq << " " << msg->header.stamp.toSec() << std::endl;
-#endif
-  //
-  //    if(_lastLidSeqID!=-1&&msg->header.seq>_lastLidSeqID+5)
-  //    {
-  //        //std::cerr<<"IMU Seq jump!"<<std::endl;
-  //        _sys->_mtxBuffer.unlock();
-  //        return;
-  //    }
-  //    else
-  //        _lastLidSeqID=msg->header.seq;
-
-  pcl::PointCloud<Hesai_ZG_ros::PointXYZIRT16>::Ptr oriCloud(
-      new pcl::PointCloud<Hesai_ZG_ros::PointXYZIRT16>);
-  pcl::PointCloud<PPoint>::Ptr cloud(new pcl::PointCloud<PPoint>);
-  pcl::fromROSMsg(*msg, *oriCloud);
-  for (auto &p : oriCloud->points) {
-    PPoint pp;
-    pp.ring = p.ring;
-    pp.timestamp = msg->header.stamp.toSec() + p.time;
-    pp.intensity = p.intensity;
-    pp.x = p.x;
-    pp.y = p.y;
-    pp.z = p.z;
-    cloud->push_back(pp);
+  pcl::PointCloud<VelodynePoint::Point> scan;
+  pcl::fromROSMsg(*msg, scan);
+  PointCloudXYZI::Ptr cloud(new PointCloudXYZI());
+  cloud->reserve(scan.size());
+  for (const auto &p : scan) {
+    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) continue;
+    PointType q{};
+    q.x = p.x;
+    q.y = p.y;
+    q.z = p.z;
+    q.intensity = p.intensity;
+    q.curvature = 0;  // All rays refer to header.stamp.
+    cloud->push_back(q);
   }
-  lidCallback(cloud, msg->header.stamp.toSec());
-
-  _sys->_mtxBuffer.unlock();
+  if (cloud->empty()) return;
+  const double stamp = msg->header.stamp.toSec();
+  {
+    std::lock_guard<std::mutex> lock(_sys->_mtxBuffer);
+    if (stamp < _sys->_lidarEndTime) {
+      _sys->_lidarBuffer.clear();
+      _sys->_timeBuffer.clear();
+    }
+    _sys->_lidarBegTime = stamp;
+    _sys->_lidarBuffer.push_back(cloud);
+    _sys->_timeBuffer.push_back(stamp);
+  }
   _sys->_sigBuffer.notify_all();
 }
 
@@ -1284,7 +1232,7 @@ void setParams() {
   _sys->_config._isFeatExtractEn = false;
 
   LidarProcess::mutableConfig()._pointFilterNum = 1;
-  LidarProcess::mutableConfig()._lidarType = 4;
+  LidarProcess::mutableConfig()._lidarType = VELO;
   LidarProcess::mutableConfig()._nScans = 16;
   LidarProcess::mutableConfig()._timeUnit = 0;
   LidarProcess::mutableConfig()._scanRate = 10;
@@ -1546,7 +1494,7 @@ int main(int argc, char **argv) {
   google::SetCommandLineOption("GLOG_minloglevel", "2");
 
   plog::init(plog::debug,
-             "/home/zzy/RigelSLAM_Rot/devel/logs/mapOptimization.txt",
+             "mapOptimization.txt",
              64 * 1024 * 1024, 2);
 
   ros::init(argc, argv, "ZGSlamRosTest");
@@ -1663,7 +1611,7 @@ int main(int argc, char **argv) {
         publishFrameBody(pubLaserCloudFullBody);
         // publishMap(pubMap);
         publishMapIncremental(pubMap);
-        publishLoopInfos();
+        if (_sys->_config._isLoopEn) publishLoopInfos();
 
         addControlPoint();
 
@@ -1698,13 +1646,13 @@ int main(int argc, char **argv) {
   // publish_frame_world(pubLaserCloudFull);
   publishLoopInfos();
 
-  if (!_sys->_loopCloser->isFinished()) {
+  if (_sys->_loopCloser && !_sys->_loopCloser->isFinished()) {
     _sys->_loopCloser->requestFinish();
     std::cout << "Loopcloser request finish" << std::endl;
     while (!_sys->_loopCloser->isFinished()) usleep(5000);
   }
   if (_isContinueTask) _sys->processContinualTask(_lastTaskPath);
-  _sys->saveLastTaskInfo(_lastTaskPath);
+  if (_isContinueTask || _sys->_config._issavemap) _sys->saveLastTaskInfo(_lastTaskPath);
 
   saveRawData();
   saveControlPointInfoFile();
@@ -1714,11 +1662,14 @@ int main(int argc, char **argv) {
 
   ///////////////online mode///////////////////
   signal(SIGINT, sigHandle);
-  bool status = ros::ok();
-  while (status) {
+  while (ros::ok()) {
     if (_exitFlag) break;
     ros::spinOnce();
 
+    if (_sys->_motorAngleBuf.empty() || _sys->_imuBuffer.empty()) {
+      ros::WallDuration(0.001).sleep();
+      continue;
+    }
     if (_sys->syncPackages(_sys->_measures)) {
       checkFilterPointNum();
       checkMatchMethod();
@@ -1729,29 +1680,20 @@ int main(int argc, char **argv) {
       else
         _sys->mapping_sim();
 
-      // for display
-      // imagecreatortest();
-      // if(_sys->_frameId==41)
-      // {
-      //     cv::imwrite("/home/zzy/SLAM/my_slam_work/src/Rot_intensity_augm_LIVO/image/sparse.png",_sys->_intensityImg);
-      // }
-      publishImage(pubImg);
-      publishImage_left(pubImg_left);
-      publishImage_right(pubImg_right);
-      // if(_sys->_frameId>50)
-      // {
-      //      cv::imwrite("/home/zzy/SLAM/mri-mms/src/Rot_intensity_augm_LIVO/image/left/"+std::to_string(_sys->_frameId)+".png",_sys->_matchImg_left);
-      //      cv::imwrite("/home/zzy/SLAM/mri-mms/src/Rot_intensity_augm_LIVO/image/right/"+std::to_string(_sys->_frameId)+".png",_sys->_matchImg_right);
-      //      cv::imwrite("/home/zzy/SLAM/mri-mms/src/Rot_intensity_augm_LIVO/image/medium/"+std::to_string(_sys->_frameId)+".png",_sys->_matchImg);
-      // }
-
+      if (_sys->_config._isUseIntensity) {
+        publishImage(pubImg);
+        if (_sys->_config._isUseMultiview) {
+          publishImage_left(pubImg_left);
+          publishImage_right(pubImg_right);
+        }
+      }
       publishPath(pubPath);
       publishMapline(publine);
       publishOdometry(pubOdomAftMapped);
       publishFrameBody(pubLaserCloudFullBody);
       // publishMap(pubMap);
       publishMapIncremental(pubMap);
-      publishLoopInfos();
+      if (_sys->_config._isLoopEn) publishLoopInfos();
 
       addControlPoint();
       if (_sys->_frameId % 20 == 0) malloc_trim(0);
@@ -1767,6 +1709,8 @@ int main(int argc, char **argv) {
       std::cout << "Frame id: " << _sys->_frameId << std::endl << std::endl;
 
       _sys->_frameId++;
+    } else {
+      ros::WallDuration(0.001).sleep();
     }
   }
 
@@ -1781,14 +1725,14 @@ int main(int argc, char **argv) {
 
   //_sys->correctLoop(); //loop closing after all loop info detected
 
-  if (!_sys->_loopCloser->isFinished()) {
+  if (_sys->_loopCloser && !_sys->_loopCloser->isFinished()) {
     _sys->_loopCloser->requestFinish();
     std::cout << "Loopcloser request finish" << std::endl;
     while (!_sys->_loopCloser->isFinished()) usleep(5000);
   }
 
   if (_isContinueTask) _sys->processContinualTask(_lastTaskPath);
-  _sys->saveLastTaskInfo(_lastTaskPath);
+  if (_isContinueTask || _sys->_config._issavemap) _sys->saveLastTaskInfo(_lastTaskPath);
 
   // saveRawData();
   // saveControlPointInfoFile();

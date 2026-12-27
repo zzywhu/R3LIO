@@ -45,14 +45,6 @@ ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSI
                 <geometry>
                     <cylinder length="${wheel_length}" radius="${wheel_radius}" />
                 </geometry>
-                <surface>
-                  <friction>
-                    <ode>
-                      <mu>1.0</mu>
-                      <mu2>1.0</mu2>
-                    </ode>
-                  </friction>
-                </surface>
             </collision>
         </link>
 
@@ -60,8 +52,16 @@ ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSI
             <parent link="base_link"/>
             <child link="${wheel_prefix}_wheel_link"/>
             <xacro:insert_block name="joint_pose"/>
-            <axis xyz="0 -1 0" rpy="0 0 0" />
+            <axis xyz="0 ${-1 if wheel_prefix.endswith('right') else 1} 0"/>
         </joint>
+        <gazebo reference="${wheel_prefix}_wheel_link">
+            <!-- Small contact layer avoids alternating between free fall and impact. -->
+            <minDepth>0.0005</minDepth>
+            <maxVel>0.1</maxVel>
+            <fdir1>0 0 1</fdir1>
+            <mu1>0.18</mu1>
+            <mu2>1.0</mu2>
+        </gazebo>
     </xacro:macro>
 
 </robot>

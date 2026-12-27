@@ -1,0 +1,69 @@
+Panels: []
+Visualization Manager:
+  Class: ""
+  Enabled: true
+  Global Options:
+    Background Color: 12; 22; 37
+    Fixed Frame: odom
+    Frame Rate: 30
+  Displays:
+    - Class: rviz/PointCloud2
+      Name: Local map
+      Enabled: true
+      Topic: /rigelslam_rot/lidar/deskew/cloud_deskewed
+      Queue Size: 30
+      Decay Time: 90
+      Position Transformer: XYZ
+      Color Transformer: AxisColor
+      Axis: Z
+      Use Fixed Frame: true
+      Autocompute Value Bounds:
+        Max Value: 3.35
+        Min Value: -1.0
+        Value: false
+      Style: Points
+      Size (Pixels): 2
+      Alpha: 0.94
+    - Class: rviz/PointCloud2
+      Name: Current scan
+      Enabled: true
+      Topic: /rigelslam_rot/lidar/deskew/cloud_deskewed
+      Queue Size: 8
+      Decay Time: 0
+      Position Transformer: XYZ
+      Color Transformer: FlatColor
+      Color: 255; 236; 155
+      Style: Points
+      Size (Pixels): 3
+    - Class: rviz/Path
+      Enabled: true
+      Name: Path
+      Topic: /rigelslam_rot/lidar/mapping/path
+      Color: 255; 79; 73
+      Line Style: Billboards
+      Line Width: 0.092
+      Offset: {X: 0, Y: 0, Z: 0.25}
+    - Class: rviz/Axes
+      Name: IMU
+      Enabled: true
+      Reference Frame: odom_mapping
+      Length: 0.85
+      Radius: 0.06
+  Tools:
+    - Class: rviz/Interact
+  Views:
+    Current:
+      Class: rviz/Orbit
+      Distance: 13.8
+      Focal Point: {X: -1.1, Y: 2.6, Z: 0.72}
+      Pitch: 0.96
+      Yaw: 3.52
+      Target Frame: <Fixed Frame>
+  Value: true
+Window Geometry:
+  Height: 640
+  Width: 960
+  X: 0
+  Y: 0
+  Hide Left Dock: true
+  Hide Right Dock: true

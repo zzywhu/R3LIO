@@ -36,6 +36,7 @@
 #include <pcl/sample_consensus/model_types.h>
 #include <pcl/segmentation/sac_segmentation.h>
 #include "Common.h"
+#include <memory>
 #include <mutex>
 #include <pcl/features/boundary.h>
 #include <thread>
@@ -52,7 +53,8 @@ struct Matchlinelist
       std::vector<int> linestart;
       std::vector<int> lineend;
       double a,b,c;
-      double dist;
+      double dist = 0.;
+      size_t sourceIndex = 0;
     };
 class imgProcesser
     {
@@ -97,7 +99,7 @@ class imgProcesser
     std::mutex _mutexBuf;
     Eigen::Matrix3d Rleft;
     Eigen::Matrix3d Rright;
-    M_LSD _lsd;
+    std::unique_ptr<M_LSD> _lsd;
 
 
     std::thread* _imgThread;
@@ -110,7 +112,7 @@ class imgProcesser
     Eigen::Vector3d normal;
     int index;
     };
-    imgProcesser():_lsd(std::string(ROOT_DIR)+"weights/model_320x320_tiny.onnx"),
+    imgProcesser():_lsd(nullptr),
     intensityMapdense(new pcl::PointCloud<pcl::PointXYZI>),
     intensityMapdense_left(new pcl::PointCloud<pcl::PointXYZI>),
     intensityMapdense_right(new pcl::PointCloud<pcl::PointXYZI>),
@@ -147,9 +149,9 @@ class imgProcesser
         pcl::PointCloud<pcl::PointXYZI>::Ptr &cloudOut,
         const Eigen::Matrix3d &Rol, 
         const Eigen::Vector3d &tol);
-    void buildmatchlinelist(std::vector<Matchlinelist>& matchlinelist, pcl::PointCloud<pcl::PointXYZI>::Ptr& _sparselinecloud, std::vector<std::vector<int>> segments_list);
-    void buildmatchlinelist_left(std::vector<Matchlinelist>& matchlinelist, pcl::PointCloud<pcl::PointXYZI>::Ptr& _sparselinecloud, std::vector<std::vector<int>> segments_list);
-    void buildmatchlinelist_right(std::vector<Matchlinelist>& matchlinelist, pcl::PointCloud<pcl::PointXYZI>::Ptr& _sparselinecloud, std::vector<std::vector<int>> segments_list);
+    void buildmatchlinelist(std::vector<Matchlinelist>& matchlinelist, pcl::PointCloud<pcl::PointXYZI>::Ptr& _sparselinecloud, const std::vector<std::vector<int>> &segments_list);
+    void buildmatchlinelist_left(std::vector<Matchlinelist>& matchlinelist, pcl::PointCloud<pcl::PointXYZI>::Ptr& _sparselinecloud, const std::vector<std::vector<int>> &segments_list);
+    void buildmatchlinelist_right(std::vector<Matchlinelist>& matchlinelist, pcl::PointCloud<pcl::PointXYZI>::Ptr& _sparselinecloud, const std::vector<std::vector<int>> &segments_list);
     cv::Mat projectPinhole(pcl::PointCloud<pcl::PointXYZI>::Ptr& cloud, bool isinter);
     cv::Mat projectDepth(pcl::PointCloud<pcl::PointXYZI>::Ptr& cloud);
     cv::Mat fillHolesFast(const cv::Mat& input);

@@ -52,3 +52,8 @@ qtcreator-*
 
 # Catkin custom files
 CATKIN_IGNORE
+/.deps/
+/src/Rot_SLAM/output/
+
+/build_sim/
+/devel_sim/

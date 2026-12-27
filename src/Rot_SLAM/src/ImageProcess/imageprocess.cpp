@@ -1,6 +1,7 @@
 #include "ImageProcess/imageprocess.h"
 
 #include <limits>
+#include "ImageProcess/Reflectivity.h"
 
 #include "ImageProcess/depth_completion.hpp"
 pcl::PointCloud<pcl::Normal>::Ptr normals(new pcl::PointCloud<pcl::Normal>);
@@ -22,28 +23,24 @@ std::vector<imgProcesser::Plane> plane_list;
 // inliers????????????????????????
 pcl::PointIndices::Ptr inliers(new pcl::PointIndices);
 bool imgProcesser::startThread() {
+#ifndef R3LIO_DEVICE_ONLY
   _imgThread = new std::thread(&imgProcesser::run, this);
   if (!_imgThread) return false;
+#endif
   return true;
 }
 void imgProcesser::inputframedata(
     pcl::PointCloud<pcl::PointXYZI>::Ptr sparsecloud, cv::Mat curdenseimg,
     cv::Mat curdenseimg_left, cv::Mat curdenseimg_right) {
-  pcl::PointCloud<pcl::PointXYZI>::Ptr tempsparsecloud(
-      new pcl::PointCloud<pcl::PointXYZI>);
-  tempsparsecloud->width = sparsecloud->width;
-  tempsparsecloud->height = sparsecloud->height;
-  tempsparsecloud->resize(sparsecloud->size());
-  for (int i = 0; i < sparsecloud->size(); i++) {
-    tempsparsecloud->points[i].x = sparsecloud->points[i].x;
-    tempsparsecloud->points[i].y = sparsecloud->points[i].y;
-    tempsparsecloud->points[i].z = sparsecloud->points[i].z;
-    tempsparsecloud->points[i].intensity = sparsecloud->points[i].intensity;
+  {
+    std::lock_guard<std::mutex> lock(_mutexBuf);
+    _sparsecloudbuffer.push_back(sparsecloud);
+    _denseimgbuffer.push_back(curdenseimg);
+    _denseimgbuffer_left.push_back(curdenseimg_left);
+    _denseimgbuffer_right.push_back(curdenseimg_right);
   }
-  _sparsecloudbuffer.push_back(tempsparsecloud);
-  _denseimgbuffer.push_back(curdenseimg);
-  _denseimgbuffer_left.push_back(curdenseimg_left);
-  _denseimgbuffer_right.push_back(curdenseimg_right);
+  // The IEKF must consume features from this scan, never the previous one.
+  if (!_imgThread) run();
 }
 
 void imgProcesser::run() {
@@ -91,6 +88,7 @@ void imgProcesser::run() {
 
       // 特征提取计时
       auto feature_start = std::chrono::high_resolution_clock::now();
+      sparselinecloud.reset(new pcl::PointCloud<pcl::PointXYZI>);
       extractIntensityEdgesOptimized(cursparsecloud, sparselinecloud);
       auto feature_end = std::chrono::high_resolution_clock::now();
       std::chrono::duration<double, std::milli> feature_time =
@@ -101,9 +99,6 @@ void imgProcesser::run() {
       curdenseimg = fillHolesFast(curdenseimg);
       curdenseimg_left = fillHolesFast(curdenseimg_left);
       curdenseimg_right = fillHolesFast(curdenseimg_right);
-      cv::imwrite(
-          "/home/zzy/SLAM/mri-mms/src/Rot_intensity_augm_LIVO/image/final.png",
-          curdenseimg);
 
       // cv::imwrite(std::string(ROOT_DIR)+"image/medium/"+std::to_string(frame)+".png",
       // curdenseimg);
@@ -133,9 +128,11 @@ void imgProcesser::run() {
 
       // 线段检测计时
       auto line_detect_start = std::chrono::high_resolution_clock::now();
-      cannyimg = _lsd.detect(colorintensityImg, linelist);
-      cannyimg_left = _lsd.detect(colorintensityImg_left, linelist_left);
-      cannyimg_right = _lsd.detect(colorintensityImg_right, linelist_right);
+      if (!_lsd)
+        _lsd = std::make_unique<M_LSD>(std::string(ROOT_DIR) + "weights/model_320x320_tiny.onnx");
+      cannyimg = _lsd->detect(colorintensityImg, linelist);
+      cannyimg_left = _lsd->detect(colorintensityImg_left, linelist_left);
+      cannyimg_right = _lsd->detect(colorintensityImg_right, linelist_right);
       auto line_detect_end = std::chrono::high_resolution_clock::now();
       std::chrono::duration<double, std::milli> line_detect_time =
           line_detect_end - line_detect_start;
@@ -189,6 +186,9 @@ void imgProcesser::run() {
       std::cout << "线段检测时间: " << line_detect_time.count() << " ms"
                 << std::endl;
       frame++;
+      if (!_imgThread) return;
+    } else {
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
   }
 }
@@ -280,142 +280,53 @@ cv::Mat imgProcesser::visualimg(cv::Mat img,
 
   return visualImage;
 }
+static void matchView(std::vector<Matchlinelist> &matches,
+                      const pcl::PointCloud<pcl::PointXYZI>::Ptr &points,
+                      const std::vector<std::vector<int>> &segments,
+                      const Eigen::Matrix3d &view, int viewId) {
+  matches.clear();
+  if (segments.empty()) return;
+  for (size_t i = 0; i < points->size(); ++i) {
+    const auto &p = points->points[i];
+    const Eigen::Vector3d q = view * Eigen::Vector3d(p.x, p.y, p.z);
+    Eigen::Vector2d uv;
+    reflectivity::Match best;
+    if (!reflectivity::project(q, uv) || !reflectivity::nearest(uv, segments, best))
+      continue;
+    const auto &s = segments[best.index];
+    Matchlinelist m{};
+    m.sourceIndex = i;
+    m.a = best.line.x();
+    m.b = best.line.y();
+    m.c = best.line.z();
+    m.dist = best.distance;
+    m.p3d = p;
+    m.p3d.intensity = viewId;
+    m.p2d = {int(uv.x()), int(uv.y())};
+    m.linestart = {s[0], s[1]};
+    m.lineend = {s[2], s[3]};
+    matches.push_back(std::move(m));
+  }
+}
+
 void imgProcesser::buildmatchlinelist(
-    std::vector<Matchlinelist> &matchlinelist,
-    pcl::PointCloud<pcl::PointXYZI>::Ptr &_sparselinecloud,
-    std::vector<std::vector<int>> segments_list) {
-  matchlinelist.clear();
-  for (int i = 0; i < _sparselinecloud->points.size(); i++) {
-    Matchlinelist matchline;
-    pcl::PointXYZI p3d = _sparselinecloud->points[i];
-    p3d.intensity = _sparselinecloud->points[i].intensity;
-    Eigen::Vector2d p2d = projectTosingle(_sparselinecloud->points[i]);
-    if (p2d[0] < 0) {
-      continue;
-    }
-    for (int j = 0; j < segments_list.size(); j++) {
-      Eigen::Vector2d start2d =
-          Eigen::Vector2d(segments_list[j][0], segments_list[j][1]);
-      Eigen::Vector2d end2d =
-          Eigen::Vector2d(segments_list[j][2], segments_list[j][3]);
-      double a = segments_list[j][4];
-      double b = segments_list[j][5];
-      double c = segments_list[j][6];
-      double aabb = a * a + b * b;
-      double dist = (a * p2d[0] + b * p2d[1] + c) / sqrt(aabb);
-      double pdist = (p2d - start2d).dot(p2d - end2d);
-      if (abs(dist) < 5 && pdist < 0) {
-        matchline.a = a / sqrt(aabb);
-        matchline.b = b / sqrt(aabb);
-        matchline.c = c / sqrt(aabb);
-        matchline.p2d.push_back(p2d[0]);
-        matchline.p2d.push_back(p2d[1]);
-        matchline.p3d = p3d;
-        matchline.linestart.push_back(segments_list[j][0]);
-        matchline.linestart.push_back(segments_list[j][1]);
-        matchline.lineend.push_back(segments_list[j][2]);
-        matchline.lineend.push_back(segments_list[j][3]);
-        matchlinelist.push_back(matchline);
-        matchline.dist = dist;
-        break;
-      }
-    }
-  }
+    std::vector<Matchlinelist> &matches, pcl::PointCloud<pcl::PointXYZI>::Ptr &points,
+    const std::vector<std::vector<int>> &segments) {
+  matchView(matches, points, segments, Eigen::Matrix3d::Identity(), 0);
 }
+
 void imgProcesser::buildmatchlinelist_left(
-    std::vector<Matchlinelist> &matchlinelist,
-    pcl::PointCloud<pcl::PointXYZI>::Ptr &_sparselinecloud,
-    std::vector<std::vector<int>> segments_list) {
-  matchlinelist.clear();
-  pcl::PointCloud<pcl::PointXYZI>::Ptr _sparselinecloud_left(
-      new pcl::PointCloud<pcl::PointXYZI>);
-  transCloud3(_sparselinecloud, _sparselinecloud_left, Rleft,
-              Eigen::Vector3d(0, 0, 0));
-  for (int i = 0; i < _sparselinecloud_left->points.size(); i++) {
-    Matchlinelist matchline;
-    pcl::PointXYZI p3d = _sparselinecloud->points[i];
-    p3d.intensity = 1;
-    Eigen::Vector2d p2d = projectTosingle(_sparselinecloud_left->points[i]);
-    if (p2d[0] < 0) {
-      continue;
-    }
-    for (int j = 0; j < segments_list.size(); j++) {
-      Eigen::Vector2d start2d =
-          Eigen::Vector2d(segments_list[j][0], segments_list[j][1]);
-      Eigen::Vector2d end2d =
-          Eigen::Vector2d(segments_list[j][2], segments_list[j][3]);
-      double a = segments_list[j][4];
-      double b = segments_list[j][5];
-      double c = segments_list[j][6];
-      double aabb = a * a + b * b;
-      double dist = (a * p2d[0] + b * p2d[1] + c) / sqrt(aabb);
-      double pdist = (p2d - start2d).dot(p2d - end2d);
-      if (abs(dist) < 5 && pdist < 0) {
-        matchline.a = a / sqrt(aabb);
-        matchline.b = b / sqrt(aabb);
-        matchline.c = c / sqrt(aabb);
-        matchline.p2d.push_back(p2d[0]);
-        matchline.p2d.push_back(p2d[1]);
-        matchline.p3d = p3d;
-        matchline.linestart.push_back(segments_list[j][0]);
-        matchline.linestart.push_back(segments_list[j][1]);
-        matchline.lineend.push_back(segments_list[j][2]);
-        matchline.lineend.push_back(segments_list[j][3]);
-        matchlinelist.push_back(matchline);
-        matchline.dist = dist;
-        break;
-      }
-    }
-  }
-  _sparselinecloud_left->clear();
+    std::vector<Matchlinelist> &matches, pcl::PointCloud<pcl::PointXYZI>::Ptr &points,
+    const std::vector<std::vector<int>> &segments) {
+  matchView(matches, points, segments, Rleft, 1);
 }
+
 void imgProcesser::buildmatchlinelist_right(
-    std::vector<Matchlinelist> &matchlinelist,
-    pcl::PointCloud<pcl::PointXYZI>::Ptr &_sparselinecloud,
-    std::vector<std::vector<int>> segments_list) {
-  matchlinelist.clear();
-  pcl::PointCloud<pcl::PointXYZI>::Ptr _sparselinecloud_right(
-      new pcl::PointCloud<pcl::PointXYZI>);
-  transCloud3(_sparselinecloud, _sparselinecloud_right, Rright,
-              Eigen::Vector3d(0, 0, 0));
-  for (int i = 0; i < _sparselinecloud_right->points.size(); i++) {
-    Matchlinelist matchline;
-    pcl::PointXYZI p3d = _sparselinecloud->points[i];
-    p3d.intensity = 2;
-    Eigen::Vector2d p2d = projectTosingle(_sparselinecloud_right->points[i]);
-    if (p2d[0] < 0) {
-      continue;
-    }
-    for (int j = 0; j < segments_list.size(); j++) {
-      Eigen::Vector2d start2d =
-          Eigen::Vector2d(segments_list[j][0], segments_list[j][1]);
-      Eigen::Vector2d end2d =
-          Eigen::Vector2d(segments_list[j][2], segments_list[j][3]);
-      double a = segments_list[j][4];
-      double b = segments_list[j][5];
-      double c = segments_list[j][6];
-      double aabb = a * a + b * b;
-      double dist = (a * p2d[0] + b * p2d[1] + c) / sqrt(aabb);
-      double pdist = (p2d - start2d).dot(p2d - end2d);
-      if (abs(dist) < 5 && pdist < 0) {
-        matchline.a = a / sqrt(aabb);
-        matchline.b = b / sqrt(aabb);
-        matchline.c = c / sqrt(aabb);
-        matchline.p2d.push_back(p2d[0]);
-        matchline.p2d.push_back(p2d[1]);
-        matchline.p3d = p3d;
-        matchline.linestart.push_back(segments_list[j][0]);
-        matchline.linestart.push_back(segments_list[j][1]);
-        matchline.lineend.push_back(segments_list[j][2]);
-        matchline.lineend.push_back(segments_list[j][3]);
-        matchlinelist.push_back(matchline);
-        matchline.dist = dist;
-        break;
-      }
-    }
-  }
-  _sparselinecloud_right->clear();
+    std::vector<Matchlinelist> &matches, pcl::PointCloud<pcl::PointXYZI>::Ptr &points,
+    const std::vector<std::vector<int>> &segments) {
+  matchView(matches, points, segments, Rright, 2);
 }
+
 cv::Mat imgProcesser::fillHolesFast(const cv::Mat &input) {
   // 检查输入图像
   if (input.empty()) {
@@ -552,13 +463,14 @@ void imgProcesser::extractIntensityEdgesOptimized(
   // 键：体素索引（编码为单个整数）
   // 值：pair<协方差值, 点索引>的优先队列
   typedef std::pair<float, size_t> CovariancePointPair;
-  typedef std::priority_queue<CovariancePointPair> VoxelPointQueue;
+  using VoxelPointQueue = std::priority_queue<CovariancePointPair,
+      std::vector<CovariancePointPair>, std::greater<CovariancePointPair>>;
   std::unordered_map<size_t, VoxelPointQueue> voxel_map;
 
   // 计算网格尺寸
   int grid_size_x = static_cast<int>(ceil((max_pt.x - min_pt.x) / voxel_size));
-  int grid_size_y = static_cast<int>(ceil((max_pt.y - min_pt.y) / voxel_size));
-  int grid_size_z = static_cast<int>(ceil((max_pt.z - min_pt.z) / voxel_size));
+  int grid_size_y = static_cast<int>((max_pt.y - min_pt.y) / voxel_size) + 1;
+  int grid_size_z = static_cast<int>((max_pt.z - min_pt.z) / voxel_size) + 1;
 
   // 确保网格至少为1
   grid_size_x = std::max(1, grid_size_x);
@@ -1623,44 +1535,10 @@ void imgProcesser::filterBrightness(cv::Mat &img) {
 }
 
 Eigen::Vector2d imgProcesser::projectTosingle(pcl::PointXYZI p) {
-  const int IMG_HEIGHT = 800;  // 图像高度
-  const int IMG_WIDTH = 800;   // 图像宽度
-
-  // 设置相机内参
-  const float fx = 400.0f;             // 焦距x
-  const float fy = 400.0f;             // 焦距y
-  const float cx = IMG_WIDTH / 2.0f;   // 光心x坐标
-  const float cy = IMG_HEIGHT / 2.0f;  // 光心y坐标
-  if (p.x > 0) {
+  Eigen::Vector2d uv;
+  if (!reflectivity::project(Eigen::Vector3d(p.x, p.y, p.z), uv))
     return Eigen::Vector2d(-1, -1);
-  }
-
-  // 计算投影点坐标
-  float x = -p.x;  // 转换为相机坐标系（假设-x是前方）
-  float y = p.y;
-  float z = p.z;
-
-  // 针孔投影
-  float depth = x;  // 深度值为x轴距离
-
-  // 如果深度为0或负数，跳过
-  if (depth <= 0) {
-    return Eigen::Vector2d(-1, -1);
-  }
-
-  // 计算像素坐标
-  float u = (fx * y / x) + cx;
-  float v = (fy * -z / x) + cy;
-
-  // 检查像素坐标是否在图像范围内
-  if (u >= 0 && u < IMG_WIDTH && v >= 0 && v < IMG_HEIGHT) {
-    // 强制转换为整数坐标
-    // int ui = static_cast<int>(u);
-    // int vi = static_cast<int>(v);
-    return Eigen::Vector2d(u, v);
-  } else {
-    return Eigen::Vector2d(-1, -1);
-  }
+  return uv;
 }
 
 cv::Mat imgProcesser::projectDepth(
@@ -1956,14 +1834,8 @@ std::tuple<cv::Mat, cv::Mat, cv::Mat> imgProcesser::projectPinholeall(
       intensityImage = cv::Mat::zeros(IMG_HEIGHT, IMG_WIDTH, CV_8U);
     }
     // intensityImage =ultraFastGrayToRGB(intensityImage);
-    cv::imwrite(
-        "/home/zzy/SLAM/mri-mms/src/Rot_intensity_augm_LIVO/image/original.png",
-        intensityImage);
     // 直方图均衡化
     cv::equalizeHist(intensityImage, intensityImage);
-    cv::imwrite(
-        "/home/zzy/SLAM/mri-mms/src/Rot_intensity_augm_LIVO/image/equal.png",
-        intensityImage);
 
     // // 优化伽马校正，使用查找表
     cv::Mat lookUpTable(1, 256, CV_8U);
@@ -1972,9 +1844,6 @@ std::tuple<cv::Mat, cv::Mat, cv::Mat> imgProcesser::projectPinholeall(
       p[i] = cv::saturate_cast<uchar>(std::pow(i / 255.0, 0.5) * 255.0);
     }
     cv::LUT(intensityImage, lookUpTable, intensityImage);
-    cv::imwrite(
-        "/home/zzy/SLAM/mri-mms/src/Rot_intensity_augm_LIVO/image/gamma.png",
-        intensityImage);
   }
 
   // 处理左视角图像

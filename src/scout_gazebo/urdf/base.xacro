@@ -5,7 +5,7 @@
     <xacro:arg name="robot_namespace" default="/" /> 
 
     <!-- 属性封装 -->
-    <xacro:property name="M_PI" value="3.14159"/>
+    <xacro:property name="M_PI" value="3.141592653589793"/>
 
     <xacro:property name="base_x_size" value="0.9250000" />
     <xacro:property name="base_y_size" value="0.380000" />
@@ -40,71 +40,48 @@
     <xacro:include filename="$(find scout_gazebo)/urdf/laser_support.xacro" />
 
     <!-- 雷达安装支架 link #1 - 将厚度减至最小 -->
-    <link name="velodyne_mount">
-    <visual>
-        <geometry>
-        <cylinder length="0.001" radius="0.05"/>  <!-- 厚度减至1mm，几乎不可见 -->
-        </geometry>
-        <origin xyz="0 0 0" rpy="0 0 0"/>
-        <material name="grey">
-            <color rgba="0.7 0.7 0.7 0.3" />  <!-- 半透明灰色，几乎不可见 -->
-        </material>
-    </visual>
-    <inertial>
-        <mass value="0.01"/>  <!-- 减小质量 -->
-        <origin xyz="0 0 0" rpy="0 0 0"/>
-        <inertia ixx="5e-6" iyy="5e-6" izz="5e-6" ixy="0" ixz="0" iyz="0"/>  <!-- 减小惯性矩 -->
-    </inertial>
-    </link>
-
-    <!-- 添加一个中间link，与水平面成30度夹角，改为小球 -->
+    <!-- The housing is fixed to the mast. The shaft passes through the
+         VLP-16 scan origin so spinning does not orbit the sensor. -->
+    <xacro:arg name="motor_speed" default="1.57"/>
     <link name="tilt_link">
-    <visual>
-        <geometry>
-        <sphere radius="0.005"/>  <!-- 改为小球 -->
-        </geometry>
-        <origin xyz="0 0 0" rpy="0 0 0"/>
-        <material name="red">
-            <color rgba="0.8 0.2 0.0 0.8" />
-        </material>
-    </visual>
-    <inertial>
-        <mass value="0.02"/>
-        <origin xyz="0 0 0" rpy="0 0 0"/>
-        <inertia ixx="1.8e-6" iyy="1.8e-6" izz="1.8e-6" ixy="0" ixz="0" iyz="0"/>  <!-- 球体惯性矩 -->
-    </inertial>
+      <visual>
+        <origin xyz="-0.089 0 0" rpy="0 ${M_PI/2} 0"/>
+        <geometry><cylinder length="0.066" radius="0.044"/></geometry>
+        <material name="motor_body"><color rgba="0.16 0.18 0.20 1"/></material>
+      </visual>
+      <inertial>
+        <origin xyz="-0.089 0 0"/>
+        <mass value="0.32"/>
+        <inertia ixx="0.00031" iyy="0.00027" izz="0.00027" ixy="0" ixz="0" iyz="0"/>
+      </inertial>
     </link>
-
-    <!-- 固定关节，将tilt_link以-30度角固定在support上 -->
     <joint name="tilt_joint" type="fixed">
-        <parent link="support"/>
-        <child link="tilt_link"/>
-        <origin xyz="0.1 0 ${support_length/2}" rpy="0 ${-M_PI/6} 0"/>  <!-- 改为绕y轴旋转-30度 -->
+      <parent link="support"/>
+      <child link="tilt_link"/>
+      <origin xyz="0.1 0 ${0.36 - support_z_size}" rpy="0 ${-M_PI/6} 0"/>
     </joint>
-
-    <!-- 旋转关节，使velodyne_mount绕tilt_link的x轴旋转 -->
+    <link name="velodyne_mount">
+      <visual>
+        <origin xyz="-0.054 0 0" rpy="0 ${M_PI/2} 0"/>
+        <geometry><cylinder length="0.012" radius="0.026"/></geometry>
+        <material name="shaft"><color rgba="0.96 0.46 0.05 1"/></material>
+      </visual>
+      <inertial>
+        <!-- Balance the 0.83 kg VLP housing, 1.85 mm below the scan axis. -->
+        <origin xyz="-0.054 0 0.015355"/>
+        <mass value="0.10"/>
+        <inertia ixx="0.00004" iyy="0.00003" izz="0.00003" ixy="0" ixz="0" iyz="0"/>
+      </inertial>
+    </link>
+    <gazebo reference="tilt_link"><material>Gazebo/DarkGrey</material></gazebo>
+    <gazebo reference="velodyne_mount"><material>Gazebo/Orange</material></gazebo>
     <joint name="velodyne_spin_joint" type="continuous">
-        <parent link="tilt_link"/>
-        <child link="velodyne_mount"/>
-        <origin xyz="0 0 0" rpy="0 0 0"/>
-        <axis xyz="1 0 0"/>  <!-- 绕x轴旋转 -->
-        <limit effort="5.0" velocity="10.0"/>
-        <dynamics damping="0.01" friction="0.01"/>
+      <parent link="tilt_link"/>
+      <child link="velodyne_mount"/>
+      <axis xyz="1 0 0"/>
+      <limit effort="1.0" velocity="10.0"/>
+      <dynamics damping="0.001"/>
     </joint>
-
-    <!-- transmission (ros_control需要) #3 -->
-    <transmission name="velodyne_spin_trans">
-    <type>transmission_interface/SimpleTransmission</type>
-    <joint name="velodyne_spin_joint">
-        <hardwareInterface>hardware_interface/EffortJointInterface</hardwareInterface>
-    </joint>
-    <actuator name="velodyne_spin_motor">
-        <hardwareInterface>hardware_interface/EffortJointInterface</hardwareInterface>
-        <mechanicalReduction>1</mechanicalReduction>
-    </actuator>
-    </transmission>
-    
-     <!-- VLP16 激光雷达 -->
     <xacro:arg name="gpu" default="false"/>
     <xacro:property name="gpu"  value="$(arg gpu)"/>
     <xacro:arg name="organize_cloud" default="true"/>
@@ -114,7 +91,7 @@
     <!-- 把雷达挂在 mount 上 -->
     <xacro:VLP-16 parent="velodyne_mount" name="velodyne" topic="/velodyne_points"
                   organize_cloud="${organize_cloud}" hz="10" samples="440" gpu="${gpu}">
-      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <origin xyz="0 0 -0.0377" rpy="0 0 0"/>
     </xacro:VLP-16>
     <!--<xacro:VLP-16 parent="support" name="velodyne" topic="/velodyne_points" organize_cloud="${organize_cloud}" hz="10" samples="440" gpu="${gpu}">
           <origin xyz="0.2 0 ${support_length/2}" rpy="0 0 0" /> 
@@ -168,7 +145,7 @@
     <!-- wheel labeled from 0 to 3, conter-clockwise, starting from front right wheel -->
     <!-- motor 1 and 2 (left side) are mechanically installed in a reversed direction -->
     <xacro:scout_wheel_type1 wheel_prefix="front_right">
-        <origin xyz="${wheelbase/2} ${-track/2} ${wheel_vertical_offset}" rpy="3.14 0 0" />
+        <origin xyz="${wheelbase/2} ${-track/2} ${wheel_vertical_offset}" rpy="${M_PI} 0 0" />
     </xacro:scout_wheel_type1>
     <xacro:scout_wheel_type2 wheel_prefix="front_left">
         <origin xyz="${wheelbase/2} ${track/2} ${wheel_vertical_offset}" rpy="0 0 0" />
@@ -177,7 +154,7 @@
         <origin xyz="${-wheelbase/2} ${track/2} ${wheel_vertical_offset}" rpy="0 0 0" />
     </xacro:scout_wheel_type1>
     <xacro:scout_wheel_type2 wheel_prefix="rear_right">
-        <origin xyz="${-wheelbase/2} ${-track/2} ${wheel_vertical_offset}" rpy="3.14 0 0" />
+        <origin xyz="${-wheelbase/2} ${-track/2} ${wheel_vertical_offset}" rpy="${M_PI} 0 0" />
     </xacro:scout_wheel_type2>
 
     <!-- 添加前视相机 link -->
@@ -232,25 +209,9 @@
     </gazebo> -->
 
 
-    <!-- gazebo_ros_control 插件 #5 -->
     <gazebo>
-      <plugin name="gazebo_ros_control" filename="libgazebo_ros_control.so">
-        <robotNamespace>/</robotNamespace>
-        <controlPeriod>0.0025</controlPeriod>  
-      </plugin>
-      
-      <!-- 提高joint_state_publisher更新频率到400Hz --> <!--将指定的joints发布为/joint_states的话题-->
-      <plugin name="joint_state_publisher" filename="libgazebo_ros_joint_state_publisher.so">
-        <jointName>velodyne_spin_joint</jointName> 
-        <updateRate>400</updateRate>  
+      <plugin name="scout_spin_motor" filename="libscout_spin_motor.so">
+        <initial_speed>$(arg motor_speed)</initial_speed>
       </plugin>
     </gazebo>
-    
-    <!-- 添加gazebo标签，指定关节物理属性 #7 -->
-    <gazebo reference="velodyne_spin_joint">
-      <provideFeedback>true</provideFeedback>
-      <implicitSpringDamper>1</implicitSpringDamper>
-    </gazebo>
-
-
 </robot>

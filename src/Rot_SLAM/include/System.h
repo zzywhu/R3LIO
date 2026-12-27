@@ -41,8 +41,10 @@
 
 #include <opencv2/opencv.hpp>
 
+#ifndef R3LIO_DEVICE_ONLY
 #include "BEVProcess/BEVprojector.h"
 #include "BEVProcess/bev_feature.h"
+#endif
 #include "DataIO/ReadWriter.h"
 #include "Feature/FeatureExtractor.h"
 #include "Feature/PCA.hpp"
@@ -79,8 +81,9 @@
 #include "Utility.hpp"
 #include "Viewer/Viewer.h"
 #include "patchwork/patchworkpp.h"
+#ifndef R3LIO_DEVICE_ONLY
 #include "xfeat/XFeat.h"
-
+#endif
 #ifdef __SHARED_LIBS__
 #ifdef __DLL_EXPORTS__
 #define SYSTEM_API __declspec(dllexport)
@@ -329,7 +332,9 @@ class SYSTEM_API System {
         _timeLastScan(0),
         _dt(0.0),
         _mapCloudQueue(200),
+#ifndef R3LIO_DEVICE_ONLY
         _XFDetector(4096, 0.05, true),
+#endif
         _loopCloser(nullptr),
         _isLoopCorrected(false),
         _isFirstLidarFrame(true),
@@ -716,7 +721,9 @@ class SYSTEM_API System {
   shared_ptr<LidarProcess> _lidarProcessor;
   shared_ptr<ImuProcess> _imuProcessor;
   shared_ptr<ImuPreintegration> _imuPreintegration;
+#ifndef R3LIO_DEVICE_ONLY
   XFeat::XFDetector _XFDetector;
+#endif
   imgProcesser _imgProcesser;
   cv::Mat _mkpts_0;
   cv::Mat _mkpts_1;
@@ -881,10 +888,12 @@ class SYSTEM_API System {
   std::vector<Matchlinelist> _matchlinelist_left;
   std::vector<Matchlinelist> _matchlinelist_right;
 
+#ifndef R3LIO_DEVICE_ONLY
   std::shared_ptr<BEVProjector> projectormap;
   std::shared_ptr<BEVProjector> projectorcurrent;
   std::shared_ptr<BEVFeatureManager> bev_manager;
   BEVFrame map_frame;
+#endif
   patchwork::Params patchwork_parameters;
   patchwork::PatchWorkpp _Patchworkpp;
 
