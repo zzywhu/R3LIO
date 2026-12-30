@@ -19,11 +19,6 @@ Official implementation of **R³LIO**, a robust and accurate mobile mapping syst
 
 ### Real-world launch
 
-On this Noetic workstation, `./build_bag.sh` builds both `r3lio_bag` and
-the live `ZGSlamRosTest` node. It uses GTSAM 4.0.0 and libpcap development
-files under `.deps/`, system PCL, Eigen, Ceres, yaml-cpp and ONNX Runtime.
-Reloc and simulation are excluded from this device build.
-
 To enable reflectivity constraints, set `useintensity: true` in
 [`params.yaml`](src/Rot_SLAM/config/params.yaml) with `matchMethod: 1`
 (VoxelMap) and `updatemethod: 0` (IKFoM). Keep `usemutiview: true` for all
